@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Minha IA</title>
+<style>
+:root{--bg:#fbfcfc;--side:#e9eeee;--ink:#17252a;--soft:#5d7075;--line:#d3dcdd;--acc:#0e7c86;--user:#dcecee;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#172023;--side:#10171a;--ink:#e6eeef;--soft:#93a6aa;--line:#2c3a3f;--acc:#3fb6c0;--user:#22363b;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{display:flex;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:1px solid var(--line);border-radius:8px;padding:6px 12px}
+button.pri{background:var(--acc);border-color:var(--acc);color:var(--bg);font-weight:600}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+aside{width:260px;background:var(--side);padding:12px;display:flex;flex-direction:column;gap:8px;flex:none}
+#lista{flex:1;overflow:auto}
+.conv{display:flex;border-radius:8px}
+.conv.on{background:var(--user)}
+.conv button{border:0}
+.conv button:first-child{flex:1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+main{flex:1;display:flex;flex-direction:column;min-width:0}
+header{display:flex;gap:10px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line)}
+header b{flex:1}
+#menu{display:none}
+#chat{flex:1;overflow:auto;padding:20px 16px}
+.msg{max-width:760px;margin:0 auto 18px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.user{display:flex;justify-content:flex-end}
+.msg.user span{background:var(--user);padding:10px 16px;border-radius:18px 18px 4px 18px;max-width:85%}
+.msg.erro{color:#d0493f}
+pre{background:var(--side);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;white-space:pre;font-size:14px}
+.vazio{text-align:center;margin-top:22vh;font-size:26px;color:var(--soft)}
+footer{padding:10px 16px calc(14px + env(safe-area-inset-bottom))}
+.caixa{max-width:760px;margin:auto;display:flex;gap:8px;border:1px solid var(--line);border-radius:22px;padding:8px 8px 8px 16px;align-items:flex-end}
+textarea{flex:1;border:0;background:none;resize:none;max-height:180px;padding:6px 0;outline:0}
+.caixa:focus-within{border-color:var(--acc)}
+dialog{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:12px;width:min(440px,92vw)}
+dialog label{display:block;margin-bottom:10px;font-size:14px}
+dialog input,dialog textarea{width:100%;border:1px solid var(--line);border-radius:8px;background:none;padding:8px}
+@media(max-width:700px){aside{position:fixed;inset:0 auto 0 0;z-index:2;display:none}aside.aberto{display:flex}#menu{display:block}}
+</style>
+</head>
+<body>
+<aside id="side">
+  <button class="pri" id="nova">Nova conversa</button>
+  <div id="lista"></div>
+  <button id="abrirCfg">Configurações</button>
+</aside>
+<main>
+  <header><button id="menu" aria-label="Abrir conversas">☰</button><b>Minha IA</b><small id="status" role="status"></small></header>
+  <div id="chat"></div>
+  <footer><div class="caixa">
+    <textarea id="txt" rows="1" placeholder="Envie uma mensagem" aria-label="Mensagem"></textarea>
+    <button class="pri" id="enviar">Enviar</button>
+  </div></footer>
+</main>
+<dialog id="cfg">
+  <label>Endereço da IA<input id="url"></label>
+  <label>Chave de API (se houver)<input id="key" type="password"></label>
+  <label>Nome do modelo (opcional)<input id="model"></label>
+  <label>Instruções para a IA<textarea id="sys" rows="3"></textarea></label>
+  <button class="pri" id="salvar">Salvar e testar</button>
+  <button id="fechar">Fechar</button>
+</dialog>
+<script>
+const $=id=>document.getElementById(id);
+const ler=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const gravar=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+// Se a página for servida pela própria IA (porta 8080 ou túnel), usa o mesmo endereço
+const padrao=location.protocol==='https:'||location.port==='8080'?location.origin:'http://192.168.0.112:8080';
+let cfg=ler('cfg',{url:'',key:'',model:'',sys:''});
+let convs=ler('convs',[]), atual=null, controle=null;
+const base=()=>(cfg.url||padrao).replace(/\/+$/,'').replace(/\/v1$/,'');
+const cabecalhos=()=>({'Content-Type':'application/json',...(cfg.key&&{Authorization:'Bearer '+cfg.key})});
+
+function preencher(el,texto){
+  el.textContent='';
+  texto.split('```').forEach((parte,i)=>{
+    const n=document.createElement(i%2?'pre':'span');
+    n.textContent=i%2?parte.replace(/^[\w+-]*\n/,''):parte;
+    el.append(n);
+  });
+}
+function bolha(m){
+  const d=document.createElement('div');
+  d.className='msg '+m.role;
+  if(m.role==='user'){const s=document.createElement('span');s.textContent=m.content;d.append(s)}
+  else preencher(d,m.content);
+  $('chat').append(d);
+  return d;
+}
+function desenhar(){
+  $('chat').innerHTML='';
+  if(atual)atual.msgs.forEach(bolha);
+  else $('chat').innerHTML='<div class="vazio">Como posso ajudar?</div>';
+  $('lista').innerHTML='';
+  convs.forEach(c=>{
+    const d=document.createElement('div'),a=document.createElement('button'),x=document.createElement('button');
+    d.className='conv'+(c===atual?' on':'');
+    a.textContent=c.titulo;x.textContent='×';x.setAttribute('aria-label','Apagar conversa');
+    a.onclick=()=>{if(controle)return;atual=c;$('side').classList.remove('aberto');desenhar()};
+    x.onclick=()=>{if(controle)return;convs=convs.filter(o=>o!==c);if(atual===c)atual=null;gravar('convs',convs);desenhar()};
+    d.append(a,x);$('lista').append(d);
+  });
+  $('chat').scrollTop=$('chat').scrollHeight;
+}
+async function enviar(){
+  if(controle){controle.abort();return}
+  const texto=$('txt').value.trim();
+  if(!texto)return;
+  if(!atual){atual={titulo:texto.slice(0,40),msgs:[]};convs.unshift(atual)}
+  atual.msgs.push({role:'user',content:texto});
+  $('txt').value='';$('txt').style.height='auto';
+  desenhar();
+  const resp={role:'assistant',content:''};
+  const el=bolha({role:'assistant',content:'Pensando…'});
+  controle=new AbortController();$('enviar').textContent='Parar';
+  try{
+    const msgs=cfg.sys?[{role:'system',content:cfg.sys},...atual.msgs]:atual.msgs;
+    const r=await fetch(base()+'/v1/chat/completions',{method:'POST',headers:cabecalhos(),signal:controle.signal,
+      body:JSON.stringify({messages:msgs,stream:true,...(cfg.model&&{model:cfg.model})})});
+    if(!r.ok)throw new Error('o servidor respondeu com erro '+r.status);
+    if((r.headers.get('content-type')||'').includes('application/json')){
+      resp.content=(await r.json()).choices[0].message.content;
+    }else{
+      const leitor=r.body.getReader(),dec=new TextDecoder();
+      let sobra='';
+      for(;;){
+        const {done,value}=await leitor.read();
+        if(done)break;
+        const linhas=(sobra+dec.decode(value,{stream:true})).split('\n');
+        sobra=linhas.pop();
+        for(const l of linhas){
+          if(!l.startsWith('data:')||l.includes('[DONE]'))continue;
+          resp.content+=JSON.parse(l.slice(5)).choices?.[0]?.delta?.content||'';
+        }
+        if(resp.content){
+          const c=$('chat'),noFim=c.scrollHeight-c.scrollTop-c.clientHeight<80;
+          preencher(el,resp.content);
+          if(noFim)c.scrollTop=c.scrollHeight;
+        }
+      }
+    }
+    preencher(el,resp.content||'A IA não retornou texto.');
+  }catch(e){
+    if(e.name!=='AbortError'){el.className='msg erro';el.textContent='Não foi possível obter a resposta: '+e.message+'. Confira o endereço em Configurações e se o servidor está ligado.'}
+    else preencher(el,resp.content||'Resposta interrompida.');
+  }
+  if(resp.content)atual.msgs.push(resp);
+  gravar('convs',convs);
+  controle=null;$('enviar').textContent='Enviar';
+}
+async function testar(){
+  $('status').textContent='Conectando…';
+  try{
+    const r=await fetch(base()+'/v1/models',{headers:cabecalhos(),signal:AbortSignal.timeout(6000)});
+    $('status').textContent=r.ok?'Conectado':'Erro '+r.status;
+  }catch{$('status').textContent='Sem conexão'}
+}
+$('enviar').onclick=enviar;
+$('txt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!controle)enviar()}};
+$('txt').oninput=e=>{e.target.style.height='auto';e.target.style.height=e.target.scrollHeight+'px'};
+$('nova').onclick=()=>{if(controle)return;atual=null;$('side').classList.remove('aberto');desenhar();$('txt').focus()};
+$('menu').onclick=()=>$('side').classList.toggle('aberto');
+$('chat').onclick=()=>$('side').classList.remove('aberto');
+$('abrirCfg').onclick=()=>{for(const k of ['url','key','model','sys'])$(k).value=cfg[k];$('url').placeholder=padrao;$('cfg').showModal()};
+$('fechar').onclick=()=>$('cfg').close();
+$('salvar').onclick=()=>{for(const k of ['url','key','model','sys'])cfg[k]=$(k).value.trim();gravar('cfg',cfg);$('cfg').close();testar()};
+desenhar();testar();
+</script>
+</body>
+</html>
